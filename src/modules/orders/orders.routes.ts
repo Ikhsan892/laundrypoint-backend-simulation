@@ -1,7 +1,9 @@
 import { Router } from 'express'
+import { scheduleNota } from './schedule.js'
 import { z } from 'zod'
 import type { Prisma, ServiceCategory, ServiceUnit } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
+import { orderDiscount, promoAmount, promoProblem } from '../../lib/promo.js'
 import { asyncHandler, ApiError } from '../../utils/http.js'
 import { serializeOrder } from '../../utils/serializers.js'
 import { fromUiUnit, fromUiCategory } from '../../utils/serializers.js'
@@ -29,6 +31,7 @@ const orderInclude = {
   customer: true,
   cashier: true,
   adjustments: { orderBy: { createdAt: 'desc' }, take: 10 },
+  _count: { select: { lostFound: true, brandedItems: true, damageReports: true } },
 } satisfies Prisma.OrderInclude
 
 // ── Schemas ───────────────────────────────────────────────────
@@ -66,6 +69,7 @@ const createSchema = z
     estimasi: z.string().optional(),
     estimatedAt: z.coerce.date().optional(),
     discountPct: z.number().int().min(0).max(100).optional(),
+    promoCode: z.string().trim().min(1).optional(), // dicek ulang di server (lihat lib/promo)
   })
   .refine((v) => v.customerId || v.customer, {
     message: 'customerId atau customer wajib diisi',
@@ -179,6 +183,29 @@ ordersRouter.get(
   }),
 )
 
+// POST /api/orders/estimate — estimasi selesai per nota (kasir, sebelum simpan) menurut kuota harian.
+ordersRouter.post(
+  '/estimate',
+  requireAuth,
+  validate({
+    body: z.object({
+      notas: z
+        .array(
+          z.object({
+            package: z.enum(['reguler', 'sameday']).nullable(),
+            items: z.array(z.object({ qty: z.number().positive(), unit: z.string().min(1), duration: z.string().nullish() })).min(1),
+          }),
+        )
+        .max(5),
+    }),
+  }),
+  asyncHandler(async (req, res) => {
+    const notas = (req.body as { notas: { package: 'reguler' | 'sameday' | null; items: { qty: number; unit: string; duration?: string | null }[] }[] }).notas
+    const data = await Promise.all(notas.map((n) => (n.package ? scheduleNota(prisma, n.package, n.items) : null)))
+    res.json({ data })
+  }),
+)
+
 // POST /api/orders — create from cart (the "Lanjut ke Pembayaran" flow).
 ordersRouter.post(
   '/',
@@ -236,9 +263,23 @@ ordersRouter.post(
       )
 
       const subtotal = lineItems.reduce((s, i) => s + i.lineTotal, 0)
-      const discount = Math.round((subtotal * discountPct) / 100)
+      let promoCode: string | null = null
+      let promoDiscount = 0
+      if (body.promoCode) {
+        const promo = await tx.promo.findUnique({ where: { code: body.promoCode.toUpperCase() } })
+        const problem = promoProblem(promo, subtotal)
+        if (problem) throw ApiError.badRequest(problem)
+        promoCode = promo!.code
+        promoDiscount = promoAmount(promo!, subtotal)
+        // ponytail: kuota dicek lalu ditambah tanpa lock — bisa lewat 1-2 kalau dua kasir bersamaan; pakai update bersyarat kalau kuota ketat.
+        await tx.promo.update({ where: { id: promo!.id }, data: { usedCount: { increment: 1 } } })
+      }
+      const discount = orderDiscount(subtotal, discountPct, promoDiscount)
       const total = subtotal - discount
       const noNota = await generateNoNota()
+      // Estimasi dari server mengikuti kuota harian (3rd party tetap pakai estimasi kasir).
+      // ponytail: dua kasir bersamaan bisa sama-sama dapat slot terakhir; pakai advisory lock kalau sering lewat kuota.
+      const sched = body.package ? await scheduleNota(tx, body.package, body.items) : null
 
       // Where the order enters the pipeline:
       //   needs wash → ANTRIAN (Cuci); else needs iron → SETRIKA; else straight to PACKING.
@@ -258,11 +299,14 @@ ordersRouter.post(
           package: body.package ? (body.package.toUpperCase() as 'REGULER' | 'SAMEDAY') : null,
           scalePhoto: body.scalePhoto,
           discountPct,
+          promoCode,
+          promoDiscount,
           subtotal,
           discount,
           total,
-          estimasi: body.estimasi,
-          estimatedAt: body.estimatedAt,
+          estimasi: sched?.estimasi ?? body.estimasi,
+          estimatedAt: sched?.estimatedAt ?? body.estimatedAt,
+          washDate: sched?.washDate,
           items: { create: lineItems },
         },
         include: orderInclude,
@@ -353,13 +397,17 @@ ordersRouter.put(
     const updated = await prisma.$transaction(async (tx) => {
       const lineItems = await buildLineItems(tx, (req.body as { items: z.infer<typeof itemSchema>[] }).items)
       const subtotal = lineItems.reduce((sum, item) => sum + item.lineTotal, 0)
-      const discount = Math.round((subtotal * order.discountPct) / 100)
+      // Promo yang sudah dipakai tetap berlaku; persen dihitung ulang dari subtotal baru.
+      const promo = order.promoCode ? await tx.promo.findUnique({ where: { code: order.promoCode } }) : null
+      const promoDiscount = promo ? promoAmount(promo, subtotal) : Math.min(order.promoDiscount, subtotal)
+      const discount = orderDiscount(subtotal, order.discountPct, promoDiscount)
       const total = subtotal - discount
       await tx.orderItem.deleteMany({ where: { orderId: order.id } })
       return tx.order.update({
         where: { id: order.id },
         data: {
           subtotal,
+          promoDiscount,
           discount,
           total,
           paymentStatus: paidAmount(order.payments) >= total ? 'LUNAS' : 'BELUM_BAYAR',
@@ -403,6 +451,8 @@ ordersRouter.post(
         where: { customerId: order.customerId, id: { not: order.id }, createdAt: { lt: order.createdAt } },
       })
       if (prior === 0) throw ApiError.badRequest('Pelanggan baru wajib bayar di awal')
+      const c = await prisma.customer.findUnique({ where: { id: order.customerId }, select: { tag: true } })
+      if (c?.tag === 'BLACKLIST') throw ApiError.badRequest('Pelanggan blacklist wajib bayar di awal')
     }
 
     if (body.timing === 'NOW' && body.method === 'CASH') {
@@ -477,6 +527,57 @@ ordersRouter.patch(
 )
 
 // POST /api/orders/:id/iron-photo — "Foto Hasil" documentation photo at Setrika.
+// GET /api/orders/:id/history — bahan timeline nota (Owner): status/rak, cuci, cek station, bayar, laporan barang.
+// Foto-foto ada di /:id/gallery.
+ordersRouter.get(
+  '/:id/history',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id!
+    const [events, washLog, checks, payments, lostFound, branded, damage, swaps] = await Promise.all([
+      prisma.orderEvent.findMany({ where: { orderId: id }, orderBy: { at: 'asc' } }),
+      prisma.washLog.findUnique({ where: { orderId: id } }),
+      prisma.stationCheck.findMany({ where: { orderId: id }, orderBy: { checkedAt: 'asc' }, select: { station: true, operatorName: true, checkedAt: true, baskets: true } }),
+      prisma.payment.findMany({ where: { orderId: id }, orderBy: { paidAt: 'asc' } }),
+      prisma.lostFound.findMany(reportQuery(id)),
+      prisma.brandedItem.findMany(reportQuery(id)),
+      prisma.damageReport.findMany(reportQuery(id)),
+      prisma.itemSwap.findMany({
+        where: { OR: [{ fromOrderId: id }, { toOrderId: id }] },
+        include: { fromOrder: { select: { noNota: true } }, toOrder: { select: { noNota: true } } },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ])
+    const report = (r: Report) => ({
+      id: r.id,
+      description: r.description,
+      station: r.station,
+      status: r.status,
+      byName: r.reportedByName,
+      at: r.createdAt,
+      photos: [r.photo, ...r.morePhotos].filter(Boolean) as string[],
+    })
+    res.json({
+      data: {
+        events: events.map((e) => ({ status: e.status, rackLabel: e.rackLabel, at: e.at })),
+        washLog: washLog && { washers: washLog.washers, operatorName: washLog.operatorName, finishedAt: washLog.finishedAt, notes: washLog.notes },
+        checks,
+        payments: payments.map((p) => ({ method: p.method, timing: p.timing, amount: p.amount, at: p.paidAt })),
+        lostFound: lostFound.map(report),
+        branded: branded.map(report),
+        damage: damage.map(report),
+        swaps: swaps.map((s) => ({ from: s.fromOrder.noNota, to: s.toOrder.noNota, basket: s.basket, qty: s.qty, byName: s.byName, at: s.createdAt, out: s.fromOrderId === id })),
+      },
+    })
+  }),
+)
+const reportQuery = (orderId: string) => ({
+  where: { orderId },
+  orderBy: { createdAt: 'asc' as const },
+  select: { id: true, description: true, station: true, status: true, reportedByName: true, createdAt: true, photo: true, morePhotos: true },
+})
+type Report = { id: string; description: string; station: string | null; status: string; reportedByName: string | null; createdAt: Date; photo: string | null; morePhotos: string[] }
+
 ordersRouter.post(
   '/:id/iron-photo',
   requireAuth,

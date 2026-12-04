@@ -5,7 +5,7 @@ import { prisma } from '../../lib/prisma.js'
 import { asyncHandler, ApiError } from '../../utils/http.js'
 import { serializeCustomer } from '../../utils/serializers.js'
 import { validate } from '../../middleware/validate.js'
-import { requireAuth } from '../../middleware/auth.js'
+import { requireAuth, requireRole } from '../../middleware/auth.js'
 
 export const customersRouter = Router()
 
@@ -42,6 +42,70 @@ customersRouter.get(
       include: { _count: { select: { orders: true } } },
     })
     res.json({ data: customers.map(serializeCustomer) })
+  }),
+)
+
+// GET /api/customers/owner?q=&tag= — Owner: semua pelanggan + ringkasan belanja (nota batal tidak dihitung).
+customersRouter.get(
+  '/owner',
+  requireAuth,
+  requireRole('OWNER'),
+  validate({ query: z.object({ q: z.string().optional(), tag: z.enum(['LOYAL', 'BLACKLIST']).optional() }) }),
+  asyncHandler(async (req, res) => {
+    const { q, tag } = req.query as { q?: string; tag?: 'LOYAL' | 'BLACKLIST' }
+    const [customers, stats, unpaid] = await Promise.all([
+      prisma.customer.findMany({
+        where: {
+          ...(tag ? { tag } : {}),
+          ...(q ? { OR: [{ name: { contains: q, mode: 'insensitive' } }, { phone: { contains: q } }] } : {}),
+        },
+      }),
+      prisma.order.groupBy({
+        by: ['customerId'],
+        where: { status: { not: 'BATAL' }, customerId: { not: null } },
+        _count: { _all: true },
+        _sum: { total: true },
+        _max: { createdAt: true },
+      }),
+      prisma.order.groupBy({
+        by: ['customerId'],
+        where: { status: { not: 'BATAL' }, paymentStatus: 'BELUM_BAYAR', customerId: { not: null } },
+        _count: { _all: true },
+        _sum: { total: true },
+      }),
+    ])
+    // ponytail: semua pelanggan dimuat sekaligus — tambah paginasi kalau pelanggan sudah puluhan ribu.
+    const byId = new Map(stats.map((s) => [s.customerId, s]))
+    const debt = new Map(unpaid.map((s) => [s.customerId, s]))
+    const data = customers
+      .map((c) => {
+        const s = byId.get(c.id)
+        const d = debt.get(c.id)
+        return {
+          ...serializeCustomer(c),
+          orders: s?._count._all ?? 0,
+          spent: s?._sum.total ?? 0,
+          lastOrderAt: s?._max.createdAt ?? null,
+          unpaidCount: d?._count._all ?? 0,
+          unpaidAmount: d?._sum.total ?? 0,
+          createdAt: c.createdAt,
+        }
+      })
+      .sort((a, b) => b.spent - a.spent)
+    res.json({ data })
+  }),
+)
+
+// PUT /api/customers/:id/tag — Owner tandai LOYAL / BLACKLIST (null = hapus tanda).
+customersRouter.put(
+  '/:id/tag',
+  requireAuth,
+  requireRole('OWNER'),
+  validate({ body: z.object({ tag: z.enum(['LOYAL', 'BLACKLIST']).nullable(), note: z.string().trim().max(200).optional() }) }),
+  asyncHandler(async (req, res) => {
+    const { tag, note } = req.body as { tag: 'LOYAL' | 'BLACKLIST' | null; note?: string }
+    const customer = await prisma.customer.update({ where: { id: req.params.id }, data: { tag, tagNote: tag ? note || null : null } })
+    res.json({ data: serializeCustomer(customer) })
   }),
 )
 

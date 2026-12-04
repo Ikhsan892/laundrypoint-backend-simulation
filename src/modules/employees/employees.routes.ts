@@ -6,7 +6,7 @@ import { prisma } from '../../lib/prisma.js'
 import { asyncHandler, ApiError } from '../../utils/http.js'
 import { serializeEmployee } from '../../utils/serializers.js'
 import { validate } from '../../middleware/validate.js'
-import { requireAuth } from '../../middleware/auth.js'
+import { requireAuth, requireRole } from '../../middleware/auth.js'
 
 export const employeesRouter = Router()
 
@@ -67,6 +67,7 @@ employeesRouter.get(
 employeesRouter.post(
   '/',
   requireAuth,
+  requireRole('OWNER'),
   validate({ body: createSchema }),
   asyncHandler(async (req, res) => {
     const body = req.body as z.infer<typeof createSchema>
@@ -91,6 +92,7 @@ employeesRouter.post(
 employeesRouter.patch(
   '/:id',
   requireAuth,
+  requireRole('OWNER'),
   validate({ body: updateSchema }),
   asyncHandler(async (req, res) => {
     const body = req.body as z.infer<typeof updateSchema>
@@ -131,6 +133,7 @@ employeesRouter.patch(
 employeesRouter.delete(
   '/:id',
   requireAuth,
+  requireRole('OWNER'),
   asyncHandler(async (req, res) => {
     if (req.params.id === req.auth?.sub) throw ApiError.badRequest('Tidak bisa menghapus akun yang sedang login')
     const employee = await prisma.employee.findUnique({ where: { id: req.params.id }, select: { id: true } })

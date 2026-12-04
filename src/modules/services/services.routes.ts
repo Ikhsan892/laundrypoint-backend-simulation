@@ -9,7 +9,7 @@ import {
   fromUiCategory,
 } from '../../utils/serializers.js'
 import { validate } from '../../middleware/validate.js'
-import { requireAuth } from '../../middleware/auth.js'
+import { requireAuth, requireRole } from '../../middleware/auth.js'
 
 export const servicesRouter = Router()
 
@@ -72,6 +72,7 @@ servicesRouter.get(
 servicesRouter.post(
   '/',
   requireAuth,
+  requireRole('OWNER'),
   validate({ body: bodySchema }),
   asyncHandler(async (req, res) => {
     const body = req.body as z.infer<typeof bodySchema>
@@ -101,6 +102,7 @@ servicesRouter.post(
 servicesRouter.patch(
   '/:id',
   requireAuth,
+  requireRole('OWNER'),
   validate({ body: bodySchema.partial() }),
   asyncHandler(async (req, res) => {
     const body = req.body as Partial<z.infer<typeof bodySchema>>
@@ -131,6 +133,7 @@ servicesRouter.patch(
 servicesRouter.delete(
   '/:id',
   requireAuth,
+  requireRole('OWNER'),
   asyncHandler(async (req, res) => {
     await prisma.service.delete({ where: { id: req.params.id } })
     res.status(204).end()

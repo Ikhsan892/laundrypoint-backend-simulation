@@ -101,6 +101,8 @@ export function serializeCustomer(c: Customer & { _count?: { orders: number } })
     address: c.address,
     memberLabel: c.memberTier,
     discountPct: c.discountPct,
+    tag: c.tag as 'LOYAL' | 'BLACKLIST' | null,
+    tagNote: c.tagNote,
     ...(c._count ? { isNew: c._count.orders === 0 } : {}),
   }
 }
@@ -170,6 +172,7 @@ type OrderWithRelations = Order & {
   customer?: Customer | null
   cashier?: Employee | null
   adjustments?: OrderAdjustment[]
+  _count?: { lostFound: number; brandedItems: number; damageReports: number }
 }
 
 type MachineWithOrder = Machine & { currentOrder?: (Order & { customer?: Customer | null }) | null }
@@ -212,9 +215,12 @@ export function serializeOrder(o: OrderWithRelations) {
     discountPct: o.discountPct,
     subtotal: o.subtotal,
     discount: o.discount,
+    promoCode: o.promoCode,
+    promoDiscount: o.promoDiscount,
     total: o.total,
     estimasi: o.estimasi,
     estimatedAt: o.estimatedAt,
+    washDate: o.washDate,
     rackLabel: o.rackLabel,
     packPhoto: o.packPhoto ?? null,
     ironPhoto: o.ironPhoto ?? null,
@@ -234,6 +240,7 @@ export function serializeOrder(o: OrderWithRelations) {
     intakeCount: o.intakeCount ?? null,
     workers: o.workers ?? {},
     adjustments: o.adjustments?.map(serializeAdjustment) ?? [],
+    reports: o._count ? { lostFound: o._count.lostFound, branded: o._count.brandedItems, damage: o._count.damageReports } : null,
     createdAt: o.createdAt,
     updatedAt: o.updatedAt,
   }

@@ -19,6 +19,8 @@ import { stationChecksRouter } from './modules/stationChecks/stationChecks.route
 import { inventoryRouter } from './modules/inventory/inventory.routes.js'
 import { attendanceRouter } from './modules/attendance/attendance.routes.js'
 import { brandedItemsRouter } from './modules/brandedItems/brandedItems.routes.js'
+import { expensesRouter } from './modules/expenses/expenses.routes.js'
+import { promosRouter } from './modules/promos/promos.routes.js'
 
 export const apiRouter = Router()
 
@@ -46,3 +48,5 @@ apiRouter.use('/station-checks', stationChecksRouter)
 apiRouter.use('/inventory', inventoryRouter)
 apiRouter.use('/attendance', attendanceRouter)
 apiRouter.use('/branded-items', brandedItemsRouter)
+apiRouter.use('/expenses', expensesRouter)
+apiRouter.use('/promos', promosRouter)

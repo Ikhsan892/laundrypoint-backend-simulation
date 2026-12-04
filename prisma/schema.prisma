@@ -140,6 +140,8 @@ model Customer {
   address     String? // alamat pelanggan (free text)
   memberTier  String? // e.g. "Member 5%"
   discountPct Int      @default(0)
+  tag         String? // diatur Owner: LOYAL | BLACKLIST
+  tagNote     String? // alasan / catatan tag
   orders      Order[]
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -186,11 +188,14 @@ model Order {
   package       ServicePackage? // 1 nota = 1 paket; null = 3rd party
   scalePhoto    String?           @db.Text // foto timbangan (base64), dikirim bareng nota WA
   discountPct   Int               @default(0)
+  promoCode     String? // kode promo yang dipakai (lihat model Promo)
+  promoDiscount Int               @default(0) // potongan dari promo; sudah termasuk di `discount`
   subtotal      Int               @default(0)
   discount      Int               @default(0)
   total         Int               @default(0)
   estimasi      String? // human label, e.g. "Sen, 27 Mei"
   estimatedAt   DateTime?
+  washDate      DateTime? // jadwal cuci (00.00 WIB) menurut kuota harian — lihat modules/orders/schedule.ts
   rackLabel     String? // shelf/rack location once packed (e.g. "R-12")
   packPhoto     String?           @db.Text // photo of the folded/packed laundry (base64)
   ironPhoto     String?           @db.Text // "Foto Hasil" — documentation photo at Setrika
@@ -207,6 +212,7 @@ model Order {
   checks        StationCheck[]
   brandedItems  BrandedItem[]
   photos        OrderPhoto[]
+  events        OrderEvent[]
   swapsOut      ItemSwap[]        @relation("SwapFrom")
   swapsIn       ItemSwap[]        @relation("SwapTo")
   sortedLoad    Json? // hasil "Cek & Pilah Cucian" (basket putih/hitam/satuan)
@@ -502,4 +508,58 @@ model OrderPhoto {
   createdAt DateTime @default(now())
 
   @@index([orderId])
+}
+
+// ── Owner ─────────────────────────────────────────────────────
+// Pengeluaran toko (listrik, sabun, gaji, …) — untung/rugi = pemasukan − pengeluaran.
+model Expense {
+  id            String   @id @default(cuid())
+  date          DateTime
+  category      String // "Listrik & Air" | "Sabun & Bahan" | "Gaji" | "Sewa" | "Lainnya"
+  note          String?
+  amount        Int
+  createdById   String?
+  createdByName String?
+  createdAt     DateTime @default(now())
+
+  @@index([date])
+}
+
+// Kode promo yang diketik kasir saat pembayaran.
+model Promo {
+  id        String    @id @default(cuid())
+  code      String    @unique // huruf besar, mis. "HEMAT10"
+  name      String
+  kind      String // "PERSEN" (value = %) | "POTONGAN" (value = rupiah)
+  value     Int
+  minSpend  Int       @default(0)
+  startsAt  DateTime?
+  endsAt    DateTime?
+  maxUses   Int? // null = tanpa batas
+  usedCount Int       @default(0)
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+}
+
+/// Kuota cucian per hari (1 baris, id = 1): berapa yang sanggup dicuci per paket.
+model WashQuota {
+  id         Int      @id @default(1)
+  regulerKg  Int      @default(350)
+  regulerPcs Int      @default(28)
+  samedayKg  Int      @default(150)
+  samedayPcs Int      @default(12)
+  updatedAt  DateTime @updatedAt
+}
+
+/// Riwayat status & rak nota — diisi trigger Postgres (lihat modules/orders/events.ts).
+model OrderEvent {
+  id        String   @id
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderId   String
+  status    String
+  rackLabel String? // terisi kalau rak berubah di event ini
+  at        DateTime @default(now())
+
+  @@index([orderId, at])
 }
