@@ -216,6 +216,7 @@ model Order {
   swapsOut      ItemSwap[]        @relation("SwapFrom")
   swapsIn       ItemSwap[]        @relation("SwapTo")
   sortedLoad    Json? // hasil "Cek & Pilah Cucian" (basket putih/hitam/satuan)
+  sortNote      String? // alasan kalau pilah Cuci beda dengan pilah kasir
   intakeCount   Json? // hitungan kasir saat terima: { putih, hitam, satuan, byName, at }
   workers       Json? // yang mengerjakan per station: { "Setrika": [{ id, name }] }
   createdAt     DateTime          @default(now())

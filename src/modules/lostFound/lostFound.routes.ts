@@ -45,8 +45,18 @@ lostFoundRouter.get(
       where,
       orderBy: { createdAt: 'desc' },
       take: 100,
+      include: { order: { select: { noNota: true, status: true, customer: { select: { name: true, phone: true } } } } },
     })
-    res.json({ data: items.map(serializeLostFound) })
+    // Nota & pelanggan ikut — daftar "Barang customer di kasir".
+    res.json({
+      data: items.map(({ order, ...item }) => ({
+        ...serializeLostFound(item),
+        noNota: order?.noNota ?? null,
+        orderStatus: order?.status ?? null,
+        customerName: order?.customer?.name ?? null,
+        customerPhone: order?.customer?.phone ?? null,
+      })),
+    })
   }),
 )
 

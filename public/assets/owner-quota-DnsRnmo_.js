@@ -1,1 +1,0 @@
-import{u as e}from"./utils-nYu8qtZh.js";import{i as t,x as n}from"./index-BpS40OF7.js";var r=e();function i(){return(0,r.jsx)(t,{title:`Kuota Cuci`,desc:`Berapa banyak cucian yang bisa dikerjakan per hari, dibagi Reguler dan Sameday.`,children:(0,r.jsx)(n,{editable:!0})})}export{i as default};

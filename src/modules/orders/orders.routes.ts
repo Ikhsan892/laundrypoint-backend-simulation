@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import { scheduleNota } from './schedule.js'
 import { z } from 'zod'
-import type { Prisma, ServiceCategory, ServiceUnit } from '@prisma/client'
+import { Prisma, type ServiceCategory, type ServiceUnit } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
 import { orderDiscount, promoAmount, promoProblem } from '../../lib/promo.js'
 import { asyncHandler, ApiError } from '../../utils/http.js'
@@ -31,6 +31,7 @@ const orderInclude = {
   customer: true,
   cashier: true,
   adjustments: { orderBy: { createdAt: 'desc' }, take: 10 },
+  checks: { select: { station: true, baskets: true, operatorName: true, checkedAt: true } }, // jejak hitungan Setrika / Packing
   _count: { select: { lostFound: true, brandedItems: true, damageReports: true } },
 } satisfies Prisma.OrderInclude
 
@@ -82,6 +83,8 @@ const listQuery = z.object({
   q: z.string().optional(), // nota search
   from: z.string().datetime().optional(), // rentang tanggal masuk nota
   to: z.string().datetime().optional(),
+  ready: z.literal('1').optional(), // hanya nota yang sudah dipilah kasir (antrian station)
+  short: z.literal('1').optional(), // hanya nota yang punya kekurangan (penyesuaian menunggu / disetujui)
 })
 
 const paymentSchema = z.object({
@@ -152,13 +155,16 @@ ordersRouter.get(
   '/',
   validate({ query: listQuery }),
   asyncHandler(async (req, res) => {
-    const { status, paymentStatus, customerId, q, from, to } = req.query as z.infer<typeof listQuery>
+    const { status, paymentStatus, customerId, q, from, to, short, ready } = req.query as z.infer<typeof listQuery>
     const where: Prisma.OrderWhereInput = {
       ...(status ? { status } : {}),
       ...(paymentStatus ? { paymentStatus } : {}),
       ...(customerId ? { customerId } : {}),
       ...(q ? { noNota: { contains: q, mode: 'insensitive' } } : {}),
       ...(from && to ? { createdAt: { gte: new Date(from), lt: new Date(to) } } : {}),
+      // Belum dipilah kasir = belum masuk station. Data lama yang sudah dipilah di Cuci tetap lolos.
+      ...(ready ? { OR: [{ NOT: { intakeCount: { equals: Prisma.AnyNull } } }, { NOT: { sortedLoad: { equals: Prisma.AnyNull } } }] } : {}),
+      ...(short ? { adjustments: { some: { status: { in: ['PENDING' as const, 'APPROVED' as const] } } } } : {}),
     }
     const orders = await prisma.order.findMany({
       where,
@@ -424,11 +430,17 @@ ordersRouter.put(
 ordersRouter.patch(
   '/:id/sort',
   requireAuth,
-  validate({ body: z.object({ sortedLoad: z.any() }) }),
+  validate({ body: z.object({ sortedLoad: z.any(), sortNote: z.string().max(200).optional() }) }),
   asyncHandler(async (req, res) => {
+    const current = await prisma.order.findUnique({ where: { id: req.params.id }, select: { intakeCount: true, sortedLoad: true } })
+    if (!current) throw ApiError.notFound('Order')
+    if (current.intakeCount === null && current.sortedLoad === null) throw ApiError.badRequest('Nota belum dipilah di kasir')
     const order = await prisma.order.update({
       where: { id: req.params.id },
-      data: { sortedLoad: req.body.sortedLoad as Prisma.InputJsonValue },
+      data: {
+        sortedLoad: req.body.sortedLoad as Prisma.InputJsonValue,
+        ...(req.body.sortNote !== undefined ? { sortNote: req.body.sortNote || null } : {}),
+      },
       include: orderInclude,
     })
     res.json({ data: serializeOrder(order) })

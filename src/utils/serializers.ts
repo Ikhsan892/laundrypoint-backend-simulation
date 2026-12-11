@@ -11,6 +11,7 @@ import type {
   Service,
   ServiceCategory,
   ServiceUnit,
+  StationCheck,
 } from '@prisma/client'
 
 // ── Unit ──────────────────────────────────────────────────────
@@ -173,6 +174,7 @@ type OrderWithRelations = Order & {
   cashier?: Employee | null
   adjustments?: OrderAdjustment[]
   _count?: { lostFound: number; brandedItems: number; damageReports: number }
+  checks?: Pick<StationCheck, 'station' | 'baskets' | 'operatorName' | 'checkedAt'>[]
 }
 
 type MachineWithOrder = Machine & { currentOrder?: (Order & { customer?: Customer | null }) | null }
@@ -238,6 +240,8 @@ export function serializeOrder(o: OrderWithRelations) {
     // Yang sudah dibayar (payment PICKUP belum ada uangnya).
     paidAmount: (o.payments ?? []).filter((p) => p.timing === 'NOW').reduce((sum, p) => sum + p.amount, 0),
     intakeCount: o.intakeCount ?? null,
+    sortNote: o.sortNote ?? null,
+    checks: o.checks?.map((c) => ({ station: c.station, baskets: c.baskets, operatorName: c.operatorName, checkedAt: c.checkedAt })) ?? [],
     workers: o.workers ?? {},
     adjustments: o.adjustments?.map(serializeAdjustment) ?? [],
     reports: o._count ? { lostFound: o._count.lostFound, branded: o._count.brandedItems, damage: o._count.damageReports } : null,
