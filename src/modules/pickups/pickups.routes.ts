@@ -116,3 +116,42 @@ pickupsRouter.patch(
     res.json({ data: serialize(updated) })
   }),
 )
+
+// ── Master area antar-jemput ───────────────────────────────────
+export const deliveryAreasRouter = Router()
+const DEFAULT_AREAS = ['Elodia', 'Azolla', 'Kaldesia', 'Basella', 'Davalia', 'Freshia']
+
+// GET /api/delivery-areas — semua area (aktif & nonaktif). Kosong → isi daftar awal.
+deliveryAreasRouter.get(
+  '/',
+  asyncHandler(async (_req, res) => {
+    if ((await prisma.deliveryArea.count()) === 0) {
+      await prisma.deliveryArea.createMany({ data: DEFAULT_AREAS.map((name) => ({ name })), skipDuplicates: true })
+    }
+    res.json({ data: await prisma.deliveryArea.findMany({ orderBy: { name: 'asc' } }) })
+  }),
+)
+
+const areaName = z.string().trim().min(2).max(60)
+deliveryAreasRouter.post(
+  '/',
+  requireAuth,
+  requireRole('OWNER'),
+  validate({ body: z.object({ name: areaName }) }),
+  asyncHandler(async (req, res) => {
+    const name = (req.body as { name: string }).name
+    if (await prisma.deliveryArea.findUnique({ where: { name } })) throw ApiError.badRequest('Area sudah ada')
+    res.status(201).json({ data: await prisma.deliveryArea.create({ data: { name } }) })
+  }),
+)
+
+// PATCH /api/delivery-areas/:id { active } — area tidak dihapus, cukup dinonaktifkan.
+deliveryAreasRouter.patch(
+  '/:id',
+  requireAuth,
+  requireRole('OWNER'),
+  validate({ body: z.object({ active: z.boolean() }) }),
+  asyncHandler(async (req, res) => {
+    res.json({ data: await prisma.deliveryArea.update({ where: { id: req.params.id }, data: { active: (req.body as { active: boolean }).active } }) })
+  }),
+)

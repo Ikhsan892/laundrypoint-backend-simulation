@@ -139,6 +139,7 @@ model Customer {
   name        String
   phone       String   @unique
   address     String? // alamat pelanggan (free text)
+  area        String? // cluster / area antar (DeliveryArea.name), mis. "Azolla"
   memberTier  String? // e.g. "Member 5%"
   discountPct Int      @default(0)
   tag         String? // diatur Owner: LOYAL | BLACKLIST
@@ -187,7 +188,8 @@ model Order {
   status        OrderStatus       @default(ANTRIAN)
   paymentStatus PaymentStatus     @default(BELUM_BAYAR)
   notes         String?
-  delivery      Boolean           @default(false)
+  delivery      Boolean           @default(false) // antar ke pelanggan
+  pickedUp      Boolean           @default(false) // dijemput kurir
   package       ServicePackage? // 1 nota = 1 paket; null = 3rd party
   scalePhoto    String?           @db.Text // foto timbangan (base64), dikirim bareng nota WA
   discountPct   Int               @default(0)
@@ -221,6 +223,7 @@ model Order {
   swapsIn       ItemSwap[]        @relation("SwapTo")
   sortedLoad    Json? // hasil "Cek & Pilah Cucian" (basket putih/hitam/satuan)
   sortNote      String? // alasan kalau pilah Cuci beda dengan pilah kasir
+  deliveryStage String? // antar kurir: diambil | dikirim | diterima (tiap langkah wajib foto)
   intakeCount   Json? // hitungan kasir saat terima: { putih, hitam, satuan, byName, at }
   workers       Json? // yang mengerjakan per station: { "Setrika": [{ id, name }] }
   createdAt     DateTime          @default(now())
@@ -592,4 +595,12 @@ model Pickup {
   updatedAt      DateTime        @updatedAt
 
   @@index([status])
+}
+
+// Master area antar-jemput (cluster perumahan). Pelanggan di area aktif → kasir ditanya mau antar / jemput.
+model DeliveryArea {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
 }

@@ -18,7 +18,7 @@ import { itemSwapsRouter } from './modules/itemSwaps/itemSwaps.routes.js'
 import { stationChecksRouter } from './modules/stationChecks/stationChecks.routes.js'
 import { inventoryRouter } from './modules/inventory/inventory.routes.js'
 import { attendanceRouter } from './modules/attendance/attendance.routes.js'
-import { pickupsRouter } from './modules/pickups/pickups.routes.js'
+import { deliveryAreasRouter, pickupsRouter } from './modules/pickups/pickups.routes.js'
 import { brandedItemsRouter } from './modules/brandedItems/brandedItems.routes.js'
 import { expensesRouter } from './modules/expenses/expenses.routes.js'
 import { promosRouter } from './modules/promos/promos.routes.js'
@@ -52,3 +52,4 @@ apiRouter.use('/branded-items', brandedItemsRouter)
 apiRouter.use('/expenses', expensesRouter)
 apiRouter.use('/promos', promosRouter)
 apiRouter.use('/pickups', pickupsRouter)
+apiRouter.use('/delivery-areas', deliveryAreasRouter)

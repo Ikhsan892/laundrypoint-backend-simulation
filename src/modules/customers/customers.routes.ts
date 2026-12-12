@@ -17,6 +17,7 @@ const bodySchema = z.object({
   name: z.string().min(1),
   phone: z.string().min(3),
   address: z.string().optional(),
+  area: z.string().trim().max(60).nullable().optional(),
   memberLabel: z.string().optional(),
   discountPct: z.number().int().min(0).max(100).default(0),
 })
@@ -134,6 +135,7 @@ customersRouter.post(
         name: body.name,
         phone: body.phone,
         address: body.address,
+        area: body.area || null,
         memberTier: body.memberLabel,
         discountPct: body.discountPct,
       },
@@ -155,6 +157,7 @@ customersRouter.patch(
         name: body.name,
         phone: body.phone,
         ...(body.address !== undefined ? { address: body.address } : {}),
+        ...(body.area !== undefined ? { area: body.area || null } : {}),
         memberTier: body.memberLabel,
         discountPct: body.discountPct,
       },
