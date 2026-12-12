@@ -71,6 +71,7 @@ const createSchema = z
     estimatedAt: z.coerce.date().optional(),
     discountPct: z.number().int().min(0).max(100).optional(),
     promoCode: z.string().trim().min(1).optional(), // dicek ulang di server (lihat lib/promo)
+    pickupId: z.string().optional(), // nota dari jemputan kurir → jemputan jadi 'diproses'
   })
   .refine((v) => v.customerId || v.customer, {
     message: 'customerId atau customer wajib diisi',
@@ -295,7 +296,7 @@ ordersRouter.post(
       //   needs wash → ANTRIAN (Cuci); else needs iron → SETRIKA; else straight to PACKING.
       const status = needsWash ? 'ANTRIAN' : needsIron ? 'SETRIKA' : 'PACKING'
 
-      return tx.order.create({
+      const created = await tx.order.create({
         data: {
           noNota,
           outletId: body.outletId,
@@ -321,6 +322,15 @@ ordersRouter.post(
         },
         include: orderInclude,
       })
+      // Jemputan kurir yang sudah ditaro → sekarang jadi nota.
+      if (body.pickupId) {
+        const done = await tx.pickup.updateMany({
+          where: { id: body.pickupId, status: 'ditaro', orderId: null },
+          data: { status: 'diproses', orderId: created.id },
+        })
+        if (done.count === 0) throw ApiError.badRequest('Jemputan sudah diproses / belum ditaro')
+      }
+      return created
     })
 
     res.status(201).json({ data: serializeOrder(order) })

@@ -49,6 +49,7 @@ const ROLE_TO_UI: Record<string, string> = {
   SETRIKA: 'Setrika',
   PACKING: 'Packing',
   OWNER: 'Owner',
+  KURIR: 'Kurir',
 }
 
 export const toUiUnit = (u: ServiceUnit) => UNIT_TO_UI[u]

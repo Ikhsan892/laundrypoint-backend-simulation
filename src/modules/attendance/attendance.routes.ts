@@ -10,7 +10,7 @@ import { serializeEmployee } from '../../utils/serializers.js'
 
 export const attendanceRouter = Router()
 
-const station = z.enum(['cashier', 'dry-and-clean', 'ironing', 'packing', 'pengembalian'])
+const station = z.enum(['cashier', 'dry-and-clean', 'ironing', 'packing', 'pengembalian', 'delivery'])
 // `since` = awal hari menurut jam tablet; absen hari sebelumnya tidak dihitung.
 const since = z.string().datetime()
 

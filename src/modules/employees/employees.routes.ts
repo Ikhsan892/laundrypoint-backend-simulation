@@ -10,7 +10,7 @@ import { requireAuth, requireRole } from '../../middleware/auth.js'
 
 export const employeesRouter = Router()
 
-const ROLES = ['KASIR', 'CUCI_KERING', 'SETRIKA', 'PACKING', 'OWNER'] as const
+const ROLES = ['KASIR', 'CUCI_KERING', 'SETRIKA', 'PACKING', 'OWNER', 'KURIR'] as const
 const STATUSES = ['ONLINE', 'WORKING', 'OFFLINE'] as const
 
 const listQuery = z.object({

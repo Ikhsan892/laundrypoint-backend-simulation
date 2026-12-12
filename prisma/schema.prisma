@@ -21,6 +21,7 @@ enum EmployeeRole {
   SETRIKA
   PACKING
   OWNER
+  KURIR
 }
 
 enum EmployeeStatus {
@@ -143,6 +144,7 @@ model Customer {
   tag         String? // diatur Owner: LOYAL | BLACKLIST
   tagNote     String? // alasan / catatan tag
   lostFound   LostFound[]
+  pickups     Pickup[]
   orders      Order[]
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -211,6 +213,7 @@ model Order {
   damageReports DamageReport[]
   washLog       WashLog?
   checks        StationCheck[]
+  pickup        Pickup?
   brandedItems  BrandedItem[]
   photos        OrderPhoto[]
   events        OrderEvent[]
@@ -462,7 +465,7 @@ model Attendance {
   id         String    @id @default(cuid())
   employee   Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   employeeId String
-  station    String // StationKey frontend: "cashier" | "dry-and-clean" | "ironing" | "packing" | "pengembalian"
+  station    String // StationKey frontend: "cashier" | "dry-and-clean" | "ironing" | "packing" | "pengembalian" | "delivery"
   checkInAt  DateTime  @default(now())
   checkOutAt DateTime?
 
@@ -566,4 +569,27 @@ model OrderEvent {
   at        DateTime @default(now())
 
   @@index([orderId, at])
+}
+
+// ── Delivery: jemput cucian ke rumah pelanggan ────────────────
+// Owner menjadwalkan → kurir jemput → ditaro di laundry → kasir buat nota (paket & catatan terisi).
+model Pickup {
+  id             String          @id @default(cuid())
+  customer       Customer        @relation(fields: [customerId], references: [id])
+  customerId     String
+  package        ServicePackage? // null = 3rd party
+  notes          String?
+  location       String // alamat / patokan
+  returnDelivery Boolean         @default(true) // diantar balik setelah selesai
+  status         String          @default("dijadwalkan") // dijadwalkan | dijemput | ditaro | diproses | batal
+  createdByName  String?
+  courierName    String?
+  pickedAt       DateTime?
+  droppedAt      DateTime?
+  order          Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  orderId        String?         @unique
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([status])
 }
