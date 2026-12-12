@@ -85,6 +85,7 @@ const listQuery = z.object({
   to: z.string().datetime().optional(),
   ready: z.literal('1').optional(), // hanya nota yang sudah dipilah kasir (antrian station)
   short: z.literal('1').optional(), // hanya nota yang punya kekurangan (penyesuaian menunggu / disetujui)
+  counted: z.literal('1').optional(), // sudah dipilah kasir DAN Cuci (bisa dibandingkan di Cek Selisih)
 })
 
 const paymentSchema = z.object({
@@ -155,7 +156,7 @@ ordersRouter.get(
   '/',
   validate({ query: listQuery }),
   asyncHandler(async (req, res) => {
-    const { status, paymentStatus, customerId, q, from, to, short, ready } = req.query as z.infer<typeof listQuery>
+    const { status, paymentStatus, customerId, q, from, to, short, ready, counted } = req.query as z.infer<typeof listQuery>
     const where: Prisma.OrderWhereInput = {
       ...(status ? { status } : {}),
       ...(paymentStatus ? { paymentStatus } : {}),
@@ -164,6 +165,9 @@ ordersRouter.get(
       ...(from && to ? { createdAt: { gte: new Date(from), lt: new Date(to) } } : {}),
       // Belum dipilah kasir = belum masuk station. Data lama yang sudah dipilah di Cuci tetap lolos.
       ...(ready ? { OR: [{ NOT: { intakeCount: { equals: Prisma.AnyNull } } }, { NOT: { sortedLoad: { equals: Prisma.AnyNull } } }] } : {}),
+      ...(counted
+        ? { status: { not: 'BATAL' as const }, AND: [{ NOT: { intakeCount: { equals: Prisma.AnyNull } } }, { NOT: { sortedLoad: { equals: Prisma.AnyNull } } }] }
+        : {}),
       ...(short ? { adjustments: { some: { status: { in: ['PENDING' as const, 'APPROVED' as const] } } } } : {}),
     }
     const orders = await prisma.order.findMany({
@@ -523,6 +527,20 @@ ordersRouter.post(
   }),
 )
 
+// PATCH /api/orders/:id/notes — catatan nota (kasir / owner), tampil di semua station.
+ordersRouter.patch(
+  '/:id/notes',
+  requireAuth,
+  validate({ body: z.object({ notes: z.string().max(500) }) }),
+  asyncHandler(async (req, res) => {
+    const notes = (req.body as { notes: string }).notes.trim()
+    const exists = await prisma.order.findUnique({ where: { id: req.params.id }, select: { id: true } })
+    if (!exists) throw ApiError.notFound('Order')
+    const order = await prisma.order.update({ where: { id: req.params.id }, data: { notes: notes || null }, include: orderInclude })
+    res.json({ data: serializeOrder(order) })
+  }),
+)
+
 // PATCH /api/orders/:id/rack — re-racking: pindahkan lokasi rak tanpa ubah status.
 ordersRouter.patch(
   '/:id/rack',
@@ -708,6 +726,33 @@ ordersRouter.get(
       if (a.photo) entries.push({ id: a.id, group: 'Kekurangan', station: null, photo: a.photo, caption: a.reason, byName: a.requestedByName, at: a.createdAt })
     }
     res.json({ data: entries })
+  }),
+)
+
+// POST /api/orders/:id/settle — lunasi sisa tagihan.
+ordersRouter.post(
+  '/:id/settle',
+  requireAuth,
+  validate({ body: z.object({ method: z.enum(['CASH', 'QRIS_BTN', 'QRIS_GOPAY', 'TRANSFER']), cashReceived: z.number().int().nonnegative().optional() }) }),
+  asyncHandler(async (req, res) => {
+    // Lunasi sisa tagihan tanpa serah terima (dari beranda kasir).
+    const body = req.body as { method: 'CASH' | 'QRIS_BTN' | 'QRIS_GOPAY' | 'TRANSFER'; cashReceived?: number }
+    const order = await prisma.order.findUnique({ where: { id: req.params.id }, include: { payments: true } })
+    if (!order) throw ApiError.notFound('Order')
+    if (order.status === 'BATAL') throw ApiError.badRequest('Nota sudah batal')
+    const due = Math.max(0, order.total - paidAmount(order.payments))
+    if (due === 0) throw ApiError.badRequest('Nota sudah lunas')
+    if (body.method === 'CASH' && body.cashReceived != null && body.cashReceived < due) {
+      throw ApiError.badRequest('Uang diterima kurang dari tagihan')
+    }
+    const change = body.method === 'CASH' && body.cashReceived != null ? body.cashReceived - due : null
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.payment.create({
+        data: { orderId: order.id, method: body.method, timing: 'NOW', amount: due, cashReceived: body.cashReceived, change },
+      })
+      return tx.order.update({ where: { id: order.id }, data: { paymentStatus: 'LUNAS' }, include: orderInclude })
+    })
+    res.json({ data: serializeOrder(updated), change })
   }),
 )
 

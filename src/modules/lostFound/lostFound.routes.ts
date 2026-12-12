@@ -23,6 +23,8 @@ const listQuery = z.object({
 
 const createSchema = z.object({
   orderId: z.string().optional(),
+  customerId: z.string().optional(),
+  noNota: z.string().max(40).optional(), // nota diketik manual (boleh singkat, mis. "1112-7276")
   description: z.string().optional(),
   photo: photoSchema.optional(),
   photos: z.array(photoSchema).max(10, 'Maksimal 10 foto').optional(),
@@ -45,16 +47,19 @@ lostFoundRouter.get(
       where,
       orderBy: { createdAt: 'desc' },
       take: 100,
-      include: { order: { select: { noNota: true, status: true, customer: { select: { name: true, phone: true } } } } },
+      include: {
+        order: { select: { noNota: true, status: true, customer: { select: { name: true, phone: true } } } },
+        customer: { select: { name: true, phone: true } },
+      },
     })
     // Nota & pelanggan ikut — daftar "Barang customer di kasir".
     res.json({
-      data: items.map(({ order, ...item }) => ({
+      data: items.map(({ order, customer, ...item }) => ({
         ...serializeLostFound(item),
         noNota: order?.noNota ?? null,
         orderStatus: order?.status ?? null,
-        customerName: order?.customer?.name ?? null,
-        customerPhone: order?.customer?.phone ?? null,
+        customerName: customer?.name ?? order?.customer?.name ?? null,
+        customerPhone: customer?.phone ?? order?.customer?.phone ?? null,
       })),
     })
   }),
@@ -67,13 +72,26 @@ lostFoundRouter.post(
   validate({ body: createSchema }),
   asyncHandler(async (req, res) => {
     const body = req.body as z.infer<typeof createSchema>
-    if (body.orderId) {
-      const order = await prisma.order.findUnique({ where: { id: body.orderId }, select: { id: true } })
+    let orderId = body.orderId
+    if (orderId) {
+      const order = await prisma.order.findUnique({ where: { id: orderId }, select: { id: true } })
       if (!order) throw ApiError.notFound('Order')
+    } else if (body.noNota?.trim()) {
+      const order = await prisma.order.findFirst({
+        where: { noNota: { endsWith: body.noNota.trim().toUpperCase().replace(/^#/, '') } },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      })
+      if (!order) throw ApiError.badRequest(`Nota ${body.noNota.trim()} tidak ditemukan`)
+      orderId = order.id
+    }
+    if (body.customerId && !(await prisma.customer.findUnique({ where: { id: body.customerId }, select: { id: true } }))) {
+      throw ApiError.notFound('Pelanggan')
     }
     const item = await prisma.lostFound.create({
       data: {
-        orderId: body.orderId,
+        orderId,
+        customerId: body.customerId,
         description: body.description?.trim() || 'Barang customer',
         photo: body.photos?.[0] ?? body.photo,
         morePhotos: body.photos?.slice(1) ?? [],

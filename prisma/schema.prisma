@@ -142,6 +142,7 @@ model Customer {
   discountPct Int      @default(0)
   tag         String? // diatur Owner: LOYAL | BLACKLIST
   tagNote     String? // alasan / catatan tag
+  lostFound   LostFound[]
   orders      Order[]
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -266,10 +267,12 @@ model LostFound {
   id             String   @id @default(cuid())
   order          Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
   orderId        String?
+  customer       Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  customerId     String? // pelanggan yang membalikin barang (tanpa nota)
   description    String
   photo          String?  @db.Text // data URL (base64), compressed client-side
   morePhotos     String[] @default([]) // foto ke-2 dst (foto pertama di `photo`)
-  station        String? // e.g. "Setrika"
+  station        String? // e.g. "Setrika", "Dibalikin pelanggan"
   status         String   @default("open") // open | claimed
   reportedById   String?
   reportedByName String?
