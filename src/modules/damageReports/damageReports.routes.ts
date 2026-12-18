@@ -16,6 +16,9 @@ function serialize(d: DamageReport) {
     description: d.description,
     photo: d.photo,
     photos: [d.photo, ...d.morePhotos].filter((x): x is string => !!x),
+    afterPhoto: d.afterPhoto,
+    afterByName: d.afterByName,
+    afterAt: d.afterAt,
     station: d.station,
     status: d.status,
     reportedById: d.reportedById,
@@ -93,11 +96,16 @@ damageReportsRouter.post(
 damageReportsRouter.patch(
   '/:id',
   requireAuth,
-  validate({ body: z.object({ status: z.enum(['open', 'resolved']).optional() }) }),
+  validate({ body: z.object({ status: z.enum(['open', 'resolved']).optional(), afterPhoto: photoSchema.optional() }) }),
   asyncHandler(async (req, res) => {
+    const body = req.body as { status?: string; afterPhoto?: string }
     const item = await prisma.damageReport.update({
       where: { id: req.params.id },
-      data: { status: (req.body as { status?: string }).status },
+      data: {
+        status: body.status,
+        // Foto sesudah (before/after noda) — dicatat siapa & kapan.
+        ...(body.afterPhoto ? { afterPhoto: body.afterPhoto, afterByName: await actorName(req), afterAt: new Date() } : {}),
+      },
     })
     res.json({ data: serialize(item) })
   }),

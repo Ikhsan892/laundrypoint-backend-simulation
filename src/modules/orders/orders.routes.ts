@@ -90,11 +90,16 @@ const listQuery = z.object({
   counted: z.literal('1').optional(), // sudah dipilah kasir DAN Cuci (bisa dibandingkan di Cek Selisih)
 })
 
-const paymentSchema = z.object({
-  method: z.enum(['CASH', 'QRIS_BTN', 'QRIS_GOPAY', 'TRANSFER']),
-  timing: z.enum(['NOW', 'PICKUP']).default('NOW'),
+// Bayar: saldo pelanggan dulu (useBalance), sisanya lewat metode; kembalian tunai bisa dititip jadi saldo (keepChange).
+const payFields = {
+  method: z.enum(['CASH', 'QRIS_BTN', 'QRIS_GOPAY', 'TRANSFER']).optional(),
   cashReceived: z.number().int().nonnegative().optional(),
-})
+  useBalance: z.boolean().optional(),
+  keepChange: z.boolean().optional(),
+}
+type PayBody = { method?: 'CASH' | 'QRIS_BTN' | 'QRIS_GOPAY' | 'TRANSFER'; cashReceived?: number; useBalance?: boolean; keepChange?: boolean }
+
+const paymentSchema = z.object({ ...payFields, timing: z.enum(['NOW', 'PICKUP']).default('NOW') })
 
 // ── Helpers ───────────────────────────────────────────────────
 
@@ -176,7 +181,8 @@ ordersRouter.get(
       where,
       include: orderInclude,
       orderBy: { createdAt: 'desc' },
-      take: 200,
+      // Cek Selisih butuh semua tanggal. ponytail: batas 2000 nota, paginasi kalau datanya lewat itu.
+      take: counted ? 2000 : 200,
     })
     res.json({ data: orders.map(serializeOrder) })
   }),
@@ -483,26 +489,11 @@ ordersRouter.post(
       if (c?.tag === 'BLACKLIST') throw ApiError.badRequest('Pelanggan blacklist wajib bayar di awal')
     }
 
-    if (body.timing === 'NOW' && body.method === 'CASH') {
-      if (body.cashReceived != null && body.cashReceived < order.total) {
-        throw ApiError.badRequest('Uang diterima kurang dari total')
-      }
-    }
-
-    const change =
-      body.cashReceived != null ? Math.max(0, body.cashReceived - order.total) : null
-
+    let change: number | null = null
     const updated = await prisma.$transaction(async (tx) => {
-      await tx.payment.create({
-        data: {
-          orderId: order.id,
-          method: body.method,
-          timing: body.timing,
-          amount: order.total,
-          cashReceived: body.cashReceived,
-          change,
-        },
-      })
+      // Bayar nanti: cuma penanda, metode dipilih saat pelanggan bayar.
+      if (body.timing === 'PICKUP') await tx.payment.create({ data: { orderId: order.id, timing: 'PICKUP', amount: order.total } })
+      else change = await collect(tx, order, order.total, body)
       return tx.order.update({
         where: { id: order.id },
         data: { paymentStatus: body.timing === 'NOW' ? 'LUNAS' : 'BELUM_BAYAR' },
@@ -751,6 +742,9 @@ ordersRouter.get(
         ;[r.photo, ...r.morePhotos].forEach((photo, i) => {
           if (photo) entries.push({ id: `${r.id}-${i}`, group, station: r.station, photo, caption: r.description, byName: r.reportedByName, at: r.createdAt })
         })
+        if ('afterPhoto' in r && r.afterPhoto) {
+          entries.push({ id: `${r.id}-after`, group, station: r.station, photo: r.afterPhoto, caption: `Sesudah · ${r.description}`, byName: r.afterByName, at: r.afterAt ?? r.createdAt })
+        }
       }
     }
     for (const a of order.adjustments) {
@@ -760,34 +754,46 @@ ordersRouter.get(
   }),
 )
 
-type HandoverBody = { method?: 'CASH' | 'QRIS_BTN' | 'QRIS_GOPAY' | 'TRANSFER'; cashReceived?: number }
-
-/** Cek pembayaran sisa tagihan saat serah terima (bisa sebagian kalau kasir menambah item setelah dibayar). */
-function checkHandover(order: { total: number; payments: { timing: string; amount: number }[] }, body: HandoverBody) {
-  const due = Math.max(0, order.total - paidAmount(order.payments))
-  if (due > 0 && !body.method) throw ApiError.badRequest('Order belum lunas — pilih metode pembayaran')
-  if (body.method === 'CASH' && body.cashReceived != null && body.cashReceived < due) throw ApiError.badRequest('Uang diterima kurang dari tagihan')
-  const change = body.method === 'CASH' && body.cashReceived != null ? Math.max(0, body.cashReceived - due) : null
-  return { due, change }
+/**
+ * Terima pembayaran `due`: potong saldo pelanggan dulu (kalau useBalance), sisanya lewat metode.
+ * Kembalian tunai bisa dititip jadi saldo (keepChange). Return kembalian yang diberikan ke pelanggan.
+ */
+async function collect(tx: Prisma.TransactionClient, order: { id: string; customerId: string | null }, due: number, body: PayBody) {
+  if (due <= 0) return null
+  const customer = order.customerId && (body.useBalance || body.keepChange)
+    ? await tx.customer.findUnique({ where: { id: order.customerId }, select: { balance: true } })
+    : null
+  const fromBalance = body.useBalance ? Math.min(customer?.balance ?? 0, due) : 0
+  const rest = due - fromBalance
+  if (rest > 0 && !body.method) throw ApiError.badRequest('Belum lunas — pilih metode pembayaran')
+  const cash = rest > 0 && body.method === 'CASH' && body.cashReceived != null
+  if (cash && body.cashReceived! < rest) throw ApiError.badRequest('Uang diterima kurang dari tagihan')
+  const change = cash ? body.cashReceived! - rest : null
+  const toBalance = customer && body.keepChange && change ? change : 0
+  if (fromBalance > 0) await tx.payment.create({ data: { orderId: order.id, method: 'SALDO', timing: 'NOW', amount: fromBalance } })
+  if (rest > 0) {
+    await tx.payment.create({
+      data: { orderId: order.id, method: body.method, timing: 'NOW', amount: rest, cashReceived: cash ? body.cashReceived : undefined, change: change == null ? null : change - toBalance },
+    })
+  }
+  if (fromBalance || toBalance) await tx.customer.update({ where: { id: order.customerId! }, data: { balance: { increment: toBalance - fromBalance } } })
+  return change == null ? null : change - toBalance
 }
 
 /** Serah terima: bayar sisa tagihan, tutup bawaan nota, nota → SELESAI. Dipakai Storage & antar kurir. */
 async function closeOrder(
   tx: Prisma.TransactionClient,
-  order: { id: string; total: number; payments: { timing: string; amount: number }[] },
-  body: HandoverBody,
-  change: number | null,
+  order: { id: string; customerId: string | null; total: number; payments: { timing: string; amount: number }[] },
+  body: PayBody,
   extra: Prisma.OrderUpdateInput = {},
 ) {
-  const due = Math.max(0, order.total - paidAmount(order.payments))
-  if (due > 0 && body.method) {
-    await tx.payment.create({ data: { orderId: order.id, method: body.method, timing: 'NOW', amount: due, cashReceived: body.cashReceived, change } })
-  }
+  const change = await collect(tx, order, Math.max(0, order.total - paidAmount(order.payments)), body)
   // Barang customer, kerusakan & barang branded ikut diserahkan / diinformasikan ke pelanggan.
   await tx.lostFound.updateMany({ where: { orderId: order.id, status: 'open' }, data: { status: 'claimed' } })
   await tx.damageReport.updateMany({ where: { orderId: order.id, status: 'open' }, data: { status: 'resolved' } })
   await tx.brandedItem.updateMany({ where: { orderId: order.id, status: 'open' }, data: { status: 'resolved' } })
-  return tx.order.update({ where: { id: order.id }, data: { status: 'SELESAI', paymentStatus: 'LUNAS', ...extra }, include: orderInclude })
+  const updated = await tx.order.update({ where: { id: order.id }, data: { status: 'SELESAI', paymentStatus: 'LUNAS', ...extra }, include: orderInclude })
+  return { updated, change }
 }
 
 const DELIVERY_STEPS = { diambil: 'Ambil barang', dikirim: 'Kirim', diterima: 'Diterima' } as const
@@ -802,12 +808,11 @@ ordersRouter.post(
     body: z.object({
       step: z.enum(['diambil', 'dikirim', 'diterima']),
       photo: z.string().regex(/^data:image\/(png|jpe?g|webp);base64,/, 'Foto wajib').max(8_000_000, 'Foto terlalu besar'),
-      method: z.enum(['CASH', 'QRIS_BTN', 'QRIS_GOPAY', 'TRANSFER']).optional(),
-      cashReceived: z.number().int().nonnegative().optional(),
+      ...payFields,
     }),
   }),
   asyncHandler(async (req, res) => {
-    const body = req.body as HandoverBody & { step: keyof typeof DELIVERY_STEPS; photo: string }
+    const body = req.body as PayBody & { step: keyof typeof DELIVERY_STEPS; photo: string }
     const order = await prisma.order.findUnique({ where: { id: req.params.id }, include: { payments: true } })
     if (!order) throw ApiError.notFound('Order')
     if (!order.delivery) throw ApiError.badRequest('Nota ini tidak diantar')
@@ -815,12 +820,11 @@ ordersRouter.post(
     if ((order.deliveryStage ?? null) !== DELIVERY_PREV[body.step]) {
       throw ApiError.badRequest(`Langkah "${DELIVERY_STEPS[body.step]}" belum bisa — selesaikan langkah sebelumnya dulu`)
     }
-    const change = body.step === 'diterima' ? checkHandover(order, body).change : null
     const byName = await actorName(req)
-    const updated = await prisma.$transaction(async (tx) => {
+    const { updated, change } = await prisma.$transaction(async (tx) => {
       await tx.orderPhoto.create({ data: { orderId: order.id, station: `Delivery · ${DELIVERY_STEPS[body.step]}`, photo: body.photo, byName } })
-      if (body.step === 'diterima') return closeOrder(tx, order, body, change, { deliveryStage: 'diterima' })
-      return tx.order.update({ where: { id: order.id }, data: { deliveryStage: body.step }, include: orderInclude })
+      if (body.step === 'diterima') return closeOrder(tx, order, body, { deliveryStage: 'diterima' })
+      return { updated: await tx.order.update({ where: { id: order.id }, data: { deliveryStage: body.step }, include: orderInclude }), change: null }
     })
     res.json({ data: serializeOrder(updated), change })
   }),
@@ -830,23 +834,18 @@ ordersRouter.post(
 ordersRouter.post(
   '/:id/settle',
   requireAuth,
-  validate({ body: z.object({ method: z.enum(['CASH', 'QRIS_BTN', 'QRIS_GOPAY', 'TRANSFER']), cashReceived: z.number().int().nonnegative().optional() }) }),
+  validate({ body: z.object(payFields) }),
   asyncHandler(async (req, res) => {
     // Lunasi sisa tagihan tanpa serah terima (dari beranda kasir).
-    const body = req.body as { method: 'CASH' | 'QRIS_BTN' | 'QRIS_GOPAY' | 'TRANSFER'; cashReceived?: number }
+    const body = req.body as PayBody
     const order = await prisma.order.findUnique({ where: { id: req.params.id }, include: { payments: true } })
     if (!order) throw ApiError.notFound('Order')
     if (order.status === 'BATAL') throw ApiError.badRequest('Nota sudah batal')
     const due = Math.max(0, order.total - paidAmount(order.payments))
     if (due === 0) throw ApiError.badRequest('Nota sudah lunas')
-    if (body.method === 'CASH' && body.cashReceived != null && body.cashReceived < due) {
-      throw ApiError.badRequest('Uang diterima kurang dari tagihan')
-    }
-    const change = body.method === 'CASH' && body.cashReceived != null ? body.cashReceived - due : null
+    let change: number | null = null
     const updated = await prisma.$transaction(async (tx) => {
-      await tx.payment.create({
-        data: { orderId: order.id, method: body.method, timing: 'NOW', amount: due, cashReceived: body.cashReceived, change },
-      })
+      change = await collect(tx, order, due, body)
       return tx.order.update({ where: { id: order.id }, data: { paymentStatus: 'LUNAS' }, include: orderInclude })
     })
     res.json({ data: serializeOrder(updated), change })
@@ -859,20 +858,16 @@ ordersRouter.post(
   '/:id/handover',
   requireAuth,
   validate({
-    body: z.object({
-      method: z.enum(['CASH', 'QRIS_BTN', 'QRIS_GOPAY', 'TRANSFER']).optional(),
-      cashReceived: z.number().int().nonnegative().optional(),
-    }),
+    body: z.object(payFields),
   }),
   asyncHandler(async (req, res) => {
-    const body = req.body as HandoverBody
+    const body = req.body as PayBody
     const order = await prisma.order.findUnique({ where: { id: req.params.id }, include: { payments: true } })
     if (!order) throw ApiError.notFound('Order')
     if (order.deliveryStage === 'diambil' || order.deliveryStage === 'dikirim') {
       throw ApiError.badRequest('Cucian sedang diantar kurir — diselesaikan dari station Delivery')
     }
-    const { change } = checkHandover(order, body)
-    const updated = await prisma.$transaction((tx) => closeOrder(tx, order, body, change))
+    const { updated, change } = await prisma.$transaction((tx) => closeOrder(tx, order, body))
     res.json({ data: serializeOrder(updated), change })
   }),
 )

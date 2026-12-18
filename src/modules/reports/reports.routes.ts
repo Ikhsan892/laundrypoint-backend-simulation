@@ -41,7 +41,7 @@ reportsRouter.get(
         prisma.payment.aggregate({
           _sum: { amount: true },
           _count: { _all: true },
-          where: { paidAt: today },
+          where: { paidAt: today, timing: 'NOW' }, // PICKUP = penanda bayar nanti, belum ada uangnya
         }),
         prisma.order.aggregate({
           _sum: { total: true },
@@ -82,7 +82,7 @@ reportsRouter.get(
     const orderWhere = { createdAt: range, status: { not: 'BATAL' as const } }
 
     const [payments, orders, items, expenses] = await Promise.all([
-      prisma.payment.findMany({ where: { paidAt: range }, select: { amount: true, method: true, paidAt: true } }),
+      prisma.payment.findMany({ where: { paidAt: range, timing: 'NOW' }, select: { amount: true, method: true, paidAt: true } }),
       prisma.order.findMany({
         where: orderWhere,
         select: { total: true, discount: true, promoDiscount: true, promoCode: true, createdAt: true, customer: { select: { id: true, name: true, phone: true } } },
@@ -106,7 +106,7 @@ reportsRouter.get(
     for (const o of orders) day(dayKey(o.createdAt)).orders += 1
 
     const byMethod: Record<string, number> = {}
-    for (const p of payments) add(byMethod, p.method, p.amount)
+    for (const p of payments) add(byMethod, p.method ?? 'LAINNYA', p.amount)
     const byCategory: Record<string, number> = {}
     for (const e of expenses) add(byCategory, e.category, e.amount)
     const byPromo: Record<string, number> = {}

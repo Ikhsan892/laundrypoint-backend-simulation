@@ -110,6 +110,19 @@ customersRouter.put(
   }),
 )
 
+// PUT /api/customers/:id/balance { balance } — hanya Owner yang boleh ubah saldo langsung
+// (kasir cuma lewat pembayaran: titip kembalian / pakai saldo).
+customersRouter.put(
+  '/:id/balance',
+  requireAuth,
+  requireRole('OWNER'),
+  validate({ body: z.object({ balance: z.number().int().min(0).max(100_000_000) }) }),
+  asyncHandler(async (req, res) => {
+    const customer = await prisma.customer.update({ where: { id: req.params.id }, data: { balance: (req.body as { balance: number }).balance } })
+    res.json({ data: serializeCustomer(customer) })
+  }),
+)
+
 // GET /api/customers/:id (with order history)
 customersRouter.get(
   '/:id',

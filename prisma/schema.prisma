@@ -70,6 +70,7 @@ enum PaymentMethod {
   QRIS_BTN
   QRIS_GOPAY
   TRANSFER
+  SALDO // dipotong dari saldo pelanggan
 }
 
 // When the customer pays.
@@ -142,6 +143,7 @@ model Customer {
   area        String? // cluster / area antar (DeliveryArea.name), mis. "Azolla"
   memberTier  String? // e.g. "Member 5%"
   discountPct Int      @default(0)
+  balance     Int      @default(0) // saldo: kembalian tunai yang dititipkan, dipakai bayar nota berikutnya
   tag         String? // diatur Owner: LOYAL | BLACKLIST
   tagNote     String? // alasan / catatan tag
   lostFound   LostFound[]
@@ -296,6 +298,9 @@ model DamageReport {
   description    String
   photo          String?  @db.Text
   morePhotos     String[] @default([]) // foto ke-2 dst (foto pertama di `photo`)
+  afterPhoto     String?  @db.Text // foto sesudah dicuci (before = `photo`)
+  afterByName    String?
+  afterAt        DateTime?
   station        String? // e.g. "Cuci & Kering", "Setrika"
   status         String   @default("open") // open | resolved
   reportedById   String?
@@ -401,7 +406,7 @@ model Payment {
   id           String        @id @default(cuid())
   order        Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
   orderId      String
-  method       PaymentMethod
+  method       PaymentMethod? // kosong = penanda "bayar nanti" (PICKUP), metode dipilih saat bayar
   timing       PayTiming     @default(NOW)
   amount       Int // amount charged (order total)
   cashReceived Int?

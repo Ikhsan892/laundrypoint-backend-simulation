@@ -104,6 +104,7 @@ export function serializeCustomer(c: Customer & { _count?: { orders: number } })
     area: c.area,
     memberLabel: c.memberTier,
     discountPct: c.discountPct,
+    balance: c.balance,
     tag: c.tag as 'LOYAL' | 'BLACKLIST' | null,
     tagNote: c.tagNote,
     ...(c._count ? { isNew: c._count.orders === 0 } : {}),
@@ -128,7 +129,7 @@ function serializeItem(i: OrderItem) {
 function serializePayment(p: Payment) {
   return {
     id: p.id,
-    method: p.method.toLowerCase(),
+    method: p.method?.toLowerCase() ?? null,
     timing: p.timing.toLowerCase(),
     amount: p.amount,
     cashReceived: p.cashReceived,
